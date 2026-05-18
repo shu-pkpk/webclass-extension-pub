@@ -10,10 +10,22 @@
  *   CLASSES_DIR       保存先ルート（デフォルト: ~/study/classes）
  */
 
-import { createWriteStream, existsSync } from 'fs';
+import { createWriteStream, existsSync, readFileSync, writeFileSync } from 'fs';
 import { pipeline } from 'stream/promises';
 import { homedir } from 'os';
 import path from 'path';
+import { fileURLToPath } from 'url';
+
+// .env を読み込む（存在しなければ無視）
+const SCRIPT_DIR_EARLY = path.dirname(fileURLToPath(import.meta.url));
+try {
+    readFileSync(path.join(SCRIPT_DIR_EARLY, '.env'), 'utf8')
+        .split('\n')
+        .forEach(line => {
+            const [k, ...v] = line.split('=');
+            if (k && v.length) process.env[k.trim()] ??= v.join('=').trim();
+        });
+} catch { /* .env なし */ }
 
 const WEBCLASS = 'https://gymnast15.med.kagawa-u.ac.jp/webclass';
 
@@ -21,17 +33,26 @@ const WEBCLASS_ID       = process.env.WEBCLASS_ID;
 const WEBCLASS_PASSWORD = process.env.WEBCLASS_PASSWORD;
 const CLASSES_DIR       = process.env.CLASSES_DIR ?? path.join(homedir(), 'study', 'classes');
 
+const DOWNLOADED_LOG  = path.join(SCRIPT_DIR_EARLY, 'downloaded.json');
+
+function loadDownloaded() {
+    try { return new Set(JSON.parse(readFileSync(DOWNLOADED_LOG, 'utf8'))); } catch { return new Set(); }
+}
+function saveDownloaded(set) {
+    writeFileSync(DOWNLOADED_LOG, JSON.stringify([...set], null, 2));
+}
+
 const COURSES = [
     { id: '8d5215783015764ce951cc9024a8efa9', name: '分子生物学',      folder: 'molecular-biology'    },
     { id: 'fdc0989de1e818adafa59ccf8f40c39a', name: '分子遺伝学',      folder: 'molecular-genetics'   },
-    { id: '3c58a2eebd8d277e8a23660cba8607f2', name: '医学と研究',      folder: null                   },
-    { id: '38a9d09f451ee1cb82f6c6770d88ca9d', name: '医学・医療と社会', folder: null                   },
-    { id: '14f26982e6d4628008ca1272a3a3cfcd', name: '医用化学Ⅱ',      folder: 'medical-chemistry-2'  },
-    { id: '1af3888f3b4f25f3c99c6d09ca8bdbf7', name: '医療倫理学',      folder: null                   },
-    { id: '9b3e1287ccdd818baae60be6ec73c9c1', name: '患者との出会い',   folder: null                   },
-    { id: '19e2e404088da5a87f17b10be54392ce', name: '早期医学実習Ⅱ',  folder: null                   },
+    { id: '3c58a2eebd8d277e8a23660cba8607f2', name: '医学と研究',      folder: 'medicine-and-research'      },
+    { id: '38a9d09f451ee1cb82f6c6770d88ca9d', name: '医学・医療と社会', folder: 'medicine-and-society'       },
+    { id: '14f26982e6d4628008ca1272a3a3cfcd', name: '医用化学Ⅱ',      folder: 'medical-chemistry-2'        },
+    { id: '1af3888f3b4f25f3c99c6d09ca8bdbf7', name: '医療倫理学',      folder: 'medical-ethics'             },
+    { id: '9b3e1287ccdd818baae60be6ec73c9c1', name: '患者との出会い',   folder: 'patient-encounter'          },
+    { id: '19e2e404088da5a87f17b10be54392ce', name: '早期医学実習Ⅱ',  folder: 'early-clinical-training-2'  },
     { id: '49f9ee1ac60effa5895a47682fb6198e', name: '生化学',          folder: 'biochemistry'         },
-    { id: '235d2308e5452e1b8e1cbcd801b9d6e2', name: '生理学Ⅱ',       folder: null                   },
+    { id: '235d2308e5452e1b8e1cbcd801b9d6e2', name: '生理学Ⅱ',       folder: 'physiology-2'         },
     { id: '6d5e784a3c6676d64fae08ec8417ae70', name: '生理学Ⅰ',       folder: 'physiology-1'         },
     { id: '06b305e2e2aefec207ec25f0bf93018e', name: '細胞生物学',      folder: 'cell-biology'         },
     { id: '28e51271a617bb1de7d40b2472c43118', name: '行動科学',        folder: 'behavioral-science'   },
@@ -95,17 +116,30 @@ async function fetchPage(url, jar, depth = 0) {
 
 // ── コースHTMLから「資料」カテゴリの contentsId を抽出 ───────────────
 function parseMaterialLinks(html) {
+    const now = Date.now();
+    const toJST = s => new Date(s.replace(/(\d{4})\/(\d{2})\/(\d{2}) (\d{2}):(\d{2})/, '$1-$2-$3T$4:$5+09:00'));
     const results = [];
     const blocks = html.split(/(?=<div[^>]+class=['"][^'"]*cl-contentsList_content['"\s])/);
     for (const block of blocks) {
         if (!block.includes('cl-contentsList_content')) continue;
         const catMatch = block.match(/cl-contentsList_categoryLabel[^>]*>([^<]+)</);
         if (!catMatch || catMatch[1].trim() !== '資料') continue;
-        const nameMatch = block.match(/data-contents-name="([^"]+)"/);
-        if (!nameMatch) continue;
-        const idMatch = block.match(/set_contents_id=([a-f0-9]+)/);
-        if (!idMatch) continue;
-        results.push({ name: nameMatch[1], contentsId: idMatch[1] });
+
+        // h4 の anchor テキストから名前とIDを取る（data-contents-name は次フォルダのヘッダーが滲み込むため不正確）
+        const linkMatch = block.match(/cm-contentsList_contentName[\s\S]*?href="[^"]*set_contents_id=([a-f0-9]+)[^"]*">([^<]+)<\/a>/);
+        if (!linkMatch) continue;
+        const contentsId = linkMatch[1];
+        const name       = linkMatch[2].trim();
+
+        // 利用可能期間チェック
+        const periodMatch = block.match(/利用可能期間[\s\S]*?(\d{4}\/\d{2}\/\d{2} \d{2}:\d{2})[\s\S]*?(\d{4}\/\d{2}\/\d{2} \d{2}:\d{2})/);
+        if (periodMatch) {
+            const start = toJST(periodMatch[1]).getTime();
+            const end   = toJST(periodMatch[2]).getTime();
+            if (now < start || now > end) continue;
+        }
+
+        results.push({ name, contentsId });
     }
     return results;
 }
@@ -137,6 +171,50 @@ async function getTextbookFiles(contentsId, courseId, jar) {
     return files;
 }
 
+// ── ファイル名推定（命名規則に従ってリネーム） ───────────────────────
+function inferFilename(itemName, ext, pageIndex, totalPages) {
+    const toHalf = s => s.replace(/[０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFF10 + 48));
+    const pageSuffix = totalPages > 1 ? `-${pageIndex}` : '';
+    const safe = s => s.replace(/[/\\:*?"<>|]/g, '_').replace(/\s+/g, '').trim();
+
+    // 第N回 パターン（全角数字対応）
+    const kaiMatch = itemName.match(/第\s*([０-９0-9]+)\s*回/);
+    if (kaiMatch) {
+        const num = parseInt(toHalf(kaiMatch[1]));
+        const numStr = String(num).padStart(2, '0');
+        let rest = itemName.replace(kaiMatch[0], '');
+        // 一緒に含まれる日付表記も除去（例: "2026.4.13　第1回" の "2026.4.13"）
+        rest = rest.replace(/\d{4}[./]\d{1,2}[./]\d{1,2}/, '');
+        const title = safe(rest.replace(/^[\s　\-－―]+/, '').replace(/[\s　\-－―]+$/, ''));
+        const base = title ? `第${numStr}回-${title}` : `第${numStr}回`;
+        return `${base}${pageSuffix}.${ext}`;
+    }
+
+    // YYYY.M.D / YYYY/M/D パターン
+    const fullDate = itemName.match(/(\d{4})[./](\d{1,2})[./](\d{1,2})/);
+    if (fullDate) {
+        const [, y, m, d] = fullDate;
+        const dateStr = `${y}-${m.padStart(2,'0')}-${d.padStart(2,'0')}`;
+        const title = safe(itemName.replace(fullDate[0], '').replace(/^[\s　\-－―]+/, '').replace(/[\s　\-－―]+$/, ''));
+        const base = title ? `${dateStr}-${title}` : dateStr;
+        return `${base}${pageSuffix}.${ext}`;
+    }
+
+    // M/D または M月D日 パターン（当年を補完）
+    const shortDate = itemName.match(/(\d{1,2})[/月](\d{1,2})日?/);
+    if (shortDate) {
+        const year = new Date().getFullYear();
+        const [matched, m, d] = shortDate;
+        const dateStr = `${year}-${m.padStart(2,'0')}-${d.padStart(2,'0')}`;
+        const title = safe(itemName.replace(matched, '').replace(/^[\s　\-－―]+/, '').replace(/[\s　\-－―]+$/, ''));
+        const base = title ? `${dateStr}-${title}` : dateStr;
+        return `${base}${pageSuffix}.${ext}`;
+    }
+
+    // パターンなし → そのまま
+    return `${safe(itemName)}${pageSuffix}.${ext}`;
+}
+
 // ── ファイルダウンロード ─────────────────────────────────────────────
 async function downloadFile(url, destPath, jar) {
     const r = await fetch(url, { headers: { Cookie: cookieStr(jar) }, redirect: 'follow' });
@@ -153,9 +231,15 @@ async function main() {
         process.exit(1);
     }
 
+    const listMode = process.argv.includes('--list');
+
     console.log('ログイン中...');
-    const jar = await login(WEBCLASS_ID, WEBCLASS_PASSWORD);
+    const jar        = await login(WEBCLASS_ID, WEBCLASS_PASSWORD);
+    const downloaded = loadDownloaded();
     console.log('ログイン完了');
+
+    const newFiles = [];
+    const noPdf = [];
 
     for (const course of COURSES) {
         if (!course.folder) continue;
@@ -166,19 +250,29 @@ async function main() {
             continue;
         }
 
-        console.log(`\n[${course.name}]`);
         let courseHtml;
         try {
             ({ html: courseHtml } = await fetchPage(`${WEBCLASS}/course.php/${course.id}/login`, jar));
         } catch (e) {
-            console.warn(`  コース取得失敗: ${e.message}`);
+            console.warn(`[${course.name}] コース取得失敗: ${e.message}`);
             continue;
         }
 
         const materials = parseMaterialLinks(courseHtml);
-        console.log(`  資料: ${materials.length}件`);
+
+        if (listMode) {
+            const pending = materials.filter(m => !downloaded.has(m.contentsId));
+            if (pending.length === 0) continue;
+            console.log(`\n[${course.name}]`);
+            for (const mat of pending) {
+                console.log(`  ${mat.name}`);
+            }
+            continue;
+        }
 
         for (const mat of materials) {
+            if (downloaded.has(mat.contentsId)) continue;
+
             // do_contents を叩いてセッション状態を確立（リダイレクトは無視）
             await fetch(`${WEBCLASS}/do_contents.php?reset_status=1&set_contents_id=${mat.contentsId}`, {
                 headers: { Cookie: cookieStr(jar) }, redirect: 'follow',
@@ -193,32 +287,52 @@ async function main() {
             }
 
             if (!files.length) {
-                console.warn(`  [${mat.name}] PDFなし（動画・HTML型か）`);
+                noPdf.push({ course: course.name, name: mat.name });
+                downloaded.add(mat.contentsId);
+                saveDownloaded(downloaded);
                 continue;
             }
 
+            let allOk = true;
             for (const fileUrl of files) {
-                const filename   = decodeURIComponent(fileUrl.split('/').pop());
-                const ext        = filename.split('.').pop();
-                const safeName   = mat.name.replace(/[/\\:*?"<>|]/g, '_');
-                const pagesSuffix = files.length > 1 ? `_p${files.indexOf(fileUrl) + 1}` : '';
-                const destPath   = path.join(destDir, `${safeName}${pagesSuffix}.${ext}`);
+                const ext      = decodeURIComponent(fileUrl.split('/').pop()).split('.').pop();
+                const destName = inferFilename(mat.name, ext, files.indexOf(fileUrl) + 1, files.length);
+                const destPath = path.join(destDir, destName);
 
-                if (existsSync(destPath)) {
-                    console.log(`  [${mat.name}] スキップ（既存）`);
-                    continue;
-                }
                 try {
                     await downloadFile(fileUrl, destPath, jar);
-                    console.log(`  [${mat.name}] 保存 → ${path.basename(destPath)}`);
+                    newFiles.push({ course: course.name, file: path.basename(destPath) });
                 } catch (e) {
                     console.warn(`  [${mat.name}] ダウンロード失敗: ${e.message}`);
+                    allOk = false;
                 }
+            }
+
+            if (allOk) {
+                downloaded.add(mat.contentsId);
+                saveDownloaded(downloaded);
             }
         }
     }
 
-    console.log('\n完了');
+    if (listMode) {
+        console.log('\n新しい資料はありません');
+    } else if (newFiles.length === 0 && noPdf.length === 0) {
+        console.log('\n新しいファイルはありませんでした');
+    } else {
+        if (newFiles.length > 0) {
+            console.log(`\n── 新規ダウンロード ${newFiles.length}件 ──`);
+            for (const { course, file } of newFiles) {
+                console.log(`  [${course}] ${file}`);
+            }
+        }
+        if (noPdf.length > 0) {
+            console.log(`\n── PDFなし ${noPdf.length}件 ──`);
+            for (const { course, name } of noPdf) {
+                console.log(`  [${course}] ${name}`);
+            }
+        }
+    }
 }
 
 main().catch(e => { console.error(e); process.exit(1); });
