@@ -114,7 +114,7 @@ async function fetchPage(url, jar, depth = 0) {
     return { html, finalUrl: r.url };
 }
 
-// ── コースHTMLから「資料」カテゴリの contentsId を抽出 ───────────────
+// ── コースHTMLから「資料」「課題」カテゴリの contentsId を抽出 ────────
 function parseMaterialLinks(html) {
     const now = Date.now();
     const toJST = s => new Date(s.replace(/(\d{4})\/(\d{2})\/(\d{2}) (\d{2}):(\d{2})/, '$1-$2-$3T$4:$5+09:00'));
@@ -123,7 +123,8 @@ function parseMaterialLinks(html) {
     for (const block of blocks) {
         if (!block.includes('cl-contentsList_content')) continue;
         const catMatch = block.match(/cl-contentsList_categoryLabel[^>]*>([^<]+)</);
-        if (!catMatch || catMatch[1].trim() !== '資料') continue;
+        if (!catMatch) continue;
+        const category = catMatch[1].trim();
 
         // h4 の anchor テキストから名前とIDを取る（data-contents-name は次フォルダのヘッダーが滲み込むため不正確）
         const linkMatch = block.match(/cm-contentsList_contentName[\s\S]*?href="[^"]*set_contents_id=([a-f0-9]+)[^"]*">([^<]+)<\/a>/);
@@ -139,7 +140,7 @@ function parseMaterialLinks(html) {
             if (now < start || now > end) continue;
         }
 
-        results.push({ name, contentsId });
+        results.push({ name, contentsId, category });
     }
     return results;
 }
@@ -172,7 +173,7 @@ async function getTextbookFiles(contentsId, courseId, jar) {
 }
 
 // ── ファイル名推定（命名規則に従ってリネーム） ───────────────────────
-function inferFilename(itemName, ext, pageIndex, totalPages) {
+function inferFilename(itemName, ext, pageIndex, totalPages, prefix = '') {
     const toHalf = s => s.replace(/[０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFF10 + 48));
     const pageSuffix = totalPages > 1 ? `-${pageIndex}` : '';
     const safe = s => s.replace(/[/\\:*?"<>|]/g, '_').replace(/\s+/g, '').trim();
@@ -187,7 +188,7 @@ function inferFilename(itemName, ext, pageIndex, totalPages) {
         rest = rest.replace(/\d{4}[./]\d{1,2}[./]\d{1,2}/, '');
         const title = safe(rest.replace(/^[\s　\-－―]+/, '').replace(/[\s　\-－―]+$/, ''));
         const base = title ? `第${numStr}回-${title}` : `第${numStr}回`;
-        return `${base}${pageSuffix}.${ext}`;
+        return `${prefix}${base}${pageSuffix}.${ext}`;
     }
 
     // YYYY.M.D / YYYY/M/D パターン
@@ -197,7 +198,7 @@ function inferFilename(itemName, ext, pageIndex, totalPages) {
         const dateStr = `${y}-${m.padStart(2,'0')}-${d.padStart(2,'0')}`;
         const title = safe(itemName.replace(fullDate[0], '').replace(/^[\s　\-－―]+/, '').replace(/[\s　\-－―]+$/, ''));
         const base = title ? `${dateStr}-${title}` : dateStr;
-        return `${base}${pageSuffix}.${ext}`;
+        return `${prefix}${base}${pageSuffix}.${ext}`;
     }
 
     // M/D または M月D日 パターン（当年を補完）
@@ -208,11 +209,11 @@ function inferFilename(itemName, ext, pageIndex, totalPages) {
         const dateStr = `${year}-${m.padStart(2,'0')}-${d.padStart(2,'0')}`;
         const title = safe(itemName.replace(matched, '').replace(/^[\s　\-－―]+/, '').replace(/[\s　\-－―]+$/, ''));
         const base = title ? `${dateStr}-${title}` : dateStr;
-        return `${base}${pageSuffix}.${ext}`;
+        return `${prefix}${base}${pageSuffix}.${ext}`;
     }
 
     // パターンなし → そのまま
-    return `${safe(itemName)}${pageSuffix}.${ext}`;
+    return `${prefix}${safe(itemName)}${pageSuffix}.${ext}`;
 }
 
 // ── ファイルダウンロード ─────────────────────────────────────────────
@@ -240,6 +241,7 @@ async function main() {
 
     const newFiles = [];
     const noPdf = [];
+    const allPending = [];
 
     for (const course of COURSES) {
         if (!course.folder) continue;
@@ -261,16 +263,18 @@ async function main() {
         const materials = parseMaterialLinks(courseHtml);
 
         if (listMode) {
-            const pending = materials.filter(m => !downloaded.has(m.contentsId));
-            if (pending.length === 0) continue;
+            if (materials.length === 0) continue;
             console.log(`\n[${course.name}]`);
-            for (const mat of pending) {
-                console.log(`  ${mat.name}`);
+            for (const mat of materials) {
+                const mark = downloaded.has(mat.contentsId) ? '済' : '未';
+                console.log(`  [${mark}][${mat.category}] ${mat.name}  (${mat.contentsId})`);
+                if (!downloaded.has(mat.contentsId)) allPending.push({ course: course.name, mat });
             }
             continue;
         }
 
         for (const mat of materials) {
+            if (!downloaded.has(mat.contentsId)) allPending.push({ course: course.name, mat });
             if (downloaded.has(mat.contentsId)) continue;
 
             // do_contents を叩いてセッション状態を確立（リダイレクトは無視）
@@ -296,7 +300,8 @@ async function main() {
             let allOk = true;
             for (const fileUrl of files) {
                 const ext      = decodeURIComponent(fileUrl.split('/').pop()).split('.').pop();
-                const destName = inferFilename(mat.name, ext, files.indexOf(fileUrl) + 1, files.length);
+                const prefix   = mat.category === '資料' ? '' : `${mat.category}-`;
+                const destName = inferFilename(mat.name, ext, files.indexOf(fileUrl) + 1, files.length, prefix);
                 const destPath = path.join(destDir, destName);
 
                 try {
@@ -315,22 +320,30 @@ async function main() {
         }
     }
 
-    if (listMode) {
-        console.log('\n新しい資料はありません');
-    } else if (newFiles.length === 0 && noPdf.length === 0) {
-        console.log('\n新しいファイルはありませんでした');
-    } else {
-        if (newFiles.length > 0) {
-            console.log(`\n── 新規ダウンロード ${newFiles.length}件 ──`);
-            for (const { course, file } of newFiles) {
-                console.log(`  [${course}] ${file}`);
+    if (!listMode) {
+        if (newFiles.length === 0 && noPdf.length === 0) {
+            console.log('\n新しいファイルはありませんでした');
+        } else {
+            if (newFiles.length > 0) {
+                console.log(`\n── 新規ダウンロード ${newFiles.length}件 ──`);
+                for (const { course, file } of newFiles) {
+                    console.log(`  [${course}] ${file}`);
+                }
+            }
+            if (noPdf.length > 0) {
+                console.log(`\n── PDFなし ${noPdf.length}件 ──`);
+                for (const { course, name } of noPdf) {
+                    console.log(`  [${course}] ${name}`);
+                }
             }
         }
-        if (noPdf.length > 0) {
-            console.log(`\n── PDFなし ${noPdf.length}件 ──`);
-            for (const { course, name } of noPdf) {
-                console.log(`  [${course}] ${name}`);
-            }
+    }
+
+    const remaining = allPending.filter(({ mat }) => !downloaded.has(mat.contentsId));
+    if (remaining.length > 0) {
+        console.log(`\n── 未ダウンロード ${remaining.length}件 ──`);
+        for (const { course, mat } of remaining) {
+            console.log(`  [${course}][${mat.category}] ${mat.name}`);
         }
     }
 }
