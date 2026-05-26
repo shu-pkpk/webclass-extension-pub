@@ -10,7 +10,7 @@
  *   CLASSES_DIR       保存先ルート（デフォルト: ~/study/classes）
  */
 
-import { createWriteStream, existsSync, readFileSync, writeFileSync } from 'fs';
+import { createWriteStream, existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'fs';
 import { pipeline } from 'stream/promises';
 import { homedir } from 'os';
 import path from 'path';
@@ -31,7 +31,8 @@ const WEBCLASS = 'https://gymnast15.med.kagawa-u.ac.jp/webclass';
 
 const WEBCLASS_ID       = process.env.WEBCLASS_ID;
 const WEBCLASS_PASSWORD = process.env.WEBCLASS_PASSWORD;
-const CLASSES_DIR       = process.env.CLASSES_DIR ?? path.join(homedir(), 'study', 'classes');
+const CLASSES_DIR       = process.env.CLASSES_DIR   ?? path.join(homedir(), 'study', 'classes');
+const DOWNLOADS_DIR     = process.env.DOWNLOADS_DIR ?? '/mnt/c/Users/delta/Downloads';
 
 const DOWNLOADED_LOG  = path.join(SCRIPT_DIR_EARLY, 'downloaded.json');
 
@@ -225,8 +226,73 @@ async function downloadFile(url, destPath, jar) {
     await pipeline(r.body, createWriteStream(destPath));
 }
 
+// ── Downloads フォルダから classes/ へ格納 ──────────────────────────
+function sortDownloads() {
+    if (!existsSync(DOWNLOADS_DIR)) {
+        console.error(`Downloadsフォルダが見つかりません: ${DOWNLOADS_DIR}`);
+        console.error('DOWNLOADS_DIR 環境変数で指定してください');
+        process.exit(1);
+    }
+
+    const files = readdirSync(DOWNLOADS_DIR);
+    const moved = [];
+    const skipped = [];
+
+    for (const filename of files) {
+        const m = filename.match(/^([a-z][a-z0-9-]+)_(.+)$/);
+        if (!m) continue;
+
+        const [, folder, rest] = m;
+        const course = COURSES.find(c => c.folder === folder);
+        if (!course) continue;
+
+        const extMatch = rest.match(/\.([^.]+)$/);
+        if (!extMatch) continue;
+        const ext = extMatch[1];
+        const baseName = rest.slice(0, -(ext.length + 1));
+
+        const destDir = path.join(CLASSES_DIR, folder);
+        if (!existsSync(destDir)) {
+            console.log(`[${course.name}] 保存先なし → スキップ: ${filename}`);
+            continue;
+        }
+
+        const newName = inferFilename(baseName, ext, 1, 1);
+        const destPath = path.join(destDir, newName);
+
+        if (existsSync(destPath)) {
+            skipped.push({ course: course.name, filename, newName });
+            continue;
+        }
+
+        renameSync(path.join(DOWNLOADS_DIR, filename), destPath);
+        moved.push({ course: course.name, from: filename, to: newName });
+    }
+
+    if (moved.length === 0 && skipped.length === 0) {
+        console.log('対象ファイルはありませんでした');
+    }
+    if (moved.length > 0) {
+        console.log(`\n── 格納 ${moved.length}件 ──`);
+        for (const { course, from, to } of moved) {
+            console.log(`  [${course}] ${from} → ${to}`);
+        }
+    }
+    if (skipped.length > 0) {
+        console.log(`\n── スキップ（既存） ${skipped.length}件 ──`);
+        for (const { course, filename, newName } of skipped) {
+            console.log(`  [${course}] ${filename} → ${newName} が既に存在`);
+        }
+    }
+}
+
 // ── メイン処理 ───────────────────────────────────────────────────────
 async function main() {
+    if (process.argv.includes('--sort')) {
+        sortDownloads();
+        return;
+    }
+
     if (!WEBCLASS_ID || !WEBCLASS_PASSWORD) {
         console.error('WEBCLASS_ID と WEBCLASS_PASSWORD を設定してください');
         process.exit(1);
