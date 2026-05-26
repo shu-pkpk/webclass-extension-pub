@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WebClass 改善
 // @namespace    http://tampermonkey.net/
-// @version      7.3
+// @version      7.4
 // @description  時間割グリッド表示・未提出課題一覧・未確認資料一覧・PDFパスワード自動入力・ダウンロードファイル名自動設定・掲示板
 // @match        https://gymnast15.med.kagawa-u.ac.jp/webclass/*
 // @updateURL    https://raw.githubusercontent.com/SHUNOI7/webclass-extension-pub/main/webclass-improve.user.js
@@ -51,10 +51,6 @@
         '6b114e2b135f7aac169bc428f00951aa': 'anatomy-2',
         'aea2184cf7cd67f5ea205f70e8a9a8ab': 'anatomy-1',
     };
-
-    // コースページで courseId を localStorage に保存
-    const coursePageMatch = location.pathname.match(/\/course\.php\/([a-f0-9]+)\//);
-    if (coursePageMatch) localStorage.setItem('wc-current-course', coursePageMatch[1]);
 
     // ── 講義資料ダウンロード時のファイル名設定（localStorage版）────────
     const saveChapterTitle = title => {
