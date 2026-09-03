@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WebClass 改善
 // @namespace    http://tampermonkey.net/
-// @version      7.4
+// @version      7.5
 // @description  時間割グリッド表示・未提出課題一覧・未確認資料一覧・PDFパスワード自動入力・ダウンロードファイル名自動設定・掲示板
 // @match        https://gymnast15.med.kagawa-u.ac.jp/webclass/*
 // @updateURL    https://raw.githubusercontent.com/SHUNOI7/webclass-extension-pub/main/webclass-improve.user.js
@@ -870,7 +870,7 @@
         const renderUnreadMaterials = items => {
             if (!items) return;
             document.querySelectorAll('.wc-unread-material-section').forEach(section => section.remove());
-            document.querySelectorAll('#View-0').forEach(block => {
+            document.querySelectorAll('#plugin-links .side-block-outer, #View-0').forEach(block => {
                 const section = document.createElement('div');
                 section.className = `${block.className} wc-unread-material-section`;
                 const sideBlock = document.createElement('div');
@@ -1041,7 +1041,7 @@
                 localStorage.setItem(ANNOUNCE_KEY, JSON.stringify(state));
             }
 
-            document.querySelectorAll('#View-0 .side-block-title').forEach(titleEl => {
+            document.querySelectorAll('#plugin-links .side-block-title, #View-0 .side-block-title').forEach(titleEl => {
                 const block = document.createElement('div');
                 block.className = 'wc-announcement';
 
@@ -1095,9 +1095,9 @@
             const isAssignmentTarget = el =>
                 !el.classList.contains('wc-unread-material-content') &&
                 !el.closest('.wc-unread-material-section');
-            const initialized = Array.from(document.querySelectorAll('#View-0 .wc-assignment-sidebar')).filter(isAssignmentTarget);
+            const initialized = Array.from(document.querySelectorAll('#plugin-links .wc-assignment-sidebar, #View-0 .wc-assignment-sidebar')).filter(isAssignmentTarget);
             if (initialized.length > 0) return initialized;
-            return Array.from(document.querySelectorAll('#View-0 .side-block-content')).filter(isAssignmentTarget);
+            return Array.from(document.querySelectorAll('#plugin-links .side-block-content, #View-0 .side-block-content')).filter(isAssignmentTarget);
         };
 
         const renderSidebar = (pending, now) => {
@@ -1648,7 +1648,7 @@
 
         // renderUnreadMaterials と同じく全 #View-0 に対して挿入
         const tryBuild = () => {
-            const views = document.querySelectorAll('#View-0');
+            const views = document.querySelectorAll('#plugin-links .side-block-outer, #View-0');
             if (!views.length) return;
             if (document.querySelector('.wc-bbs-section')) return;
             views.forEach(view => {
@@ -1759,7 +1759,7 @@
 
     const style = document.createElement('style');
     style.textContent = `
-        #View-0 .side-block-content.wc-assignment-sidebar { padding:0; }
+        .side-block-content.wc-assignment-sidebar { padding:0; }
         .wc-assignment-list {
             max-height:min(52vh, 420px);
             overflow-y:auto;

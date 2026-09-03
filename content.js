@@ -480,7 +480,7 @@
         const renderUnreadMaterials = items => {
             if (!items) return;
             document.querySelectorAll('.wc-unread-material-section').forEach(section => section.remove());
-            document.querySelectorAll('#View-0').forEach(block => {
+            document.querySelectorAll('#plugin-links .side-block-outer, #View-0').forEach(block => {
                 const section = document.createElement('div');
                 section.className = `${block.className} wc-unread-material-section`;
                 const sideBlock = document.createElement('div');
@@ -646,7 +646,7 @@
                 localStorage.setItem(ANNOUNCE_KEY, JSON.stringify(state));
             }
 
-            document.querySelectorAll('#View-0 .side-block-title').forEach(titleEl => {
+            document.querySelectorAll('#plugin-links .side-block-title, #View-0 .side-block-title').forEach(titleEl => {
                 const block = document.createElement('div');
                 block.className = 'wc-announcement';
 
@@ -700,9 +700,9 @@
             const isAssignmentTarget = el =>
                 !el.classList.contains('wc-unread-material-content') &&
                 !el.closest('.wc-unread-material-section');
-            const initialized = Array.from(document.querySelectorAll('#View-0 .wc-assignment-sidebar')).filter(isAssignmentTarget);
+            const initialized = Array.from(document.querySelectorAll('#plugin-links .wc-assignment-sidebar, #View-0 .wc-assignment-sidebar')).filter(isAssignmentTarget);
             if (initialized.length > 0) return initialized;
-            return Array.from(document.querySelectorAll('#View-0 .side-block-content')).filter(isAssignmentTarget);
+            return Array.from(document.querySelectorAll('#plugin-links .side-block-content, #View-0 .side-block-content')).filter(isAssignmentTarget);
         };
 
         const renderSidebar = (pending, now) => {
@@ -1060,7 +1060,7 @@
 
     const style = document.createElement('style');
     style.textContent = `
-        #View-0 .side-block-content.wc-assignment-sidebar { padding:0; }
+        .side-block-content.wc-assignment-sidebar { padding:0; }
         .wc-assignment-list {
             max-height:min(52vh, 420px);
             overflow-y:auto;

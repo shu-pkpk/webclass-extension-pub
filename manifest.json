@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "WebClass 改善",
-  "version": "3.2",
+  "version": "3.3",
   "description": "時間割グリッド表示・未提出課題一覧",
   "background": {
     "service_worker": "background.js"
