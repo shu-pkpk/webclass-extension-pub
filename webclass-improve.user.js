@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WebClass 改善
 // @namespace    http://tampermonkey.net/
-// @version      7.5
+// @version      7.6
 // @description  時間割グリッド表示・未提出課題一覧・未確認資料一覧・PDFパスワード自動入力・ダウンロードファイル名自動設定・掲示板
 // @match        https://gymnast15.med.kagawa-u.ac.jp/webclass/*
 // @updateURL    https://raw.githubusercontent.com/SHUNOI7/webclass-extension-pub/main/webclass-improve.user.js
@@ -592,6 +592,20 @@
         const MATERIAL_ACS      = document.querySelector('a[href*="acs_="]')?.href?.match(/acs_=([a-f0-9]+)/);
         const materialAcs       = MATERIAL_ACS ? '?acs_=' + MATERIAL_ACS[1] : '';
 
+        // WebClassは#plugin-links内部をJSON経由でJSレンダリングするようになり、
+        // 中の.side-block-outer等が実行タイミングによって消える／差し替わるため、
+        // #plugin-links / #View-0 の「外」に自前の固定マウント先を1つ作って使う。
+        const getExtRoot = () => {
+            let root = document.getElementById('wc-ext-sidebar');
+            if (root) return root;
+            const anchor = document.querySelector('#plugin-links, #View-0');
+            if (!anchor) return null;
+            root = document.createElement('div');
+            root.id = 'wc-ext-sidebar';
+            anchor.insertAdjacentElement('afterend', root);
+            return root;
+        };
+
         const COURSES_2Y = [
             { id: '8d5215783015764ce951cc9024a8efa9', name: '分子生物学'       },
             { id: 'fdc0989de1e818adafa59ccf8f40c39a', name: '分子遺伝学'       },
@@ -870,9 +884,10 @@
         const renderUnreadMaterials = items => {
             if (!items) return;
             document.querySelectorAll('.wc-unread-material-section').forEach(section => section.remove());
-            document.querySelectorAll('#plugin-links .side-block-outer, #View-0').forEach(block => {
+            const extRoot = getExtRoot();
+            if (extRoot) (() => {
                 const section = document.createElement('div');
-                section.className = `${block.className} wc-unread-material-section`;
+                section.className = 'side-block-outer wc-unread-material-section';
                 const sideBlock = document.createElement('div');
                 sideBlock.className = 'side-block';
 
@@ -972,8 +987,8 @@
                 sideBlock.appendChild(header);
                 sideBlock.appendChild(listEl);
                 section.appendChild(sideBlock);
-                block.after(section);
-            });
+                extRoot.appendChild(section);
+            })();
         };
 
         const buildPending = (overrides, rules, now) => {
@@ -1041,7 +1056,8 @@
                 localStorage.setItem(ANNOUNCE_KEY, JSON.stringify(state));
             }
 
-            document.querySelectorAll('#plugin-links .side-block-title, #View-0 .side-block-title').forEach(titleEl => {
+            const extRoot = getExtRoot();
+            if (extRoot) (() => {
                 const block = document.createElement('div');
                 block.className = 'wc-announcement';
 
@@ -1081,8 +1097,8 @@
                     block.appendChild(inner);
                 }
 
-                titleEl.parentNode.insertBefore(block, titleEl);
-            });
+                extRoot.insertBefore(block, extRoot.firstChild);
+            })();
         };
 
         const refresh = () => {
@@ -1092,12 +1108,21 @@
         };
 
         const getAssignmentSidebarContents = () => {
-            const isAssignmentTarget = el =>
-                !el.classList.contains('wc-unread-material-content') &&
-                !el.closest('.wc-unread-material-section');
-            const initialized = Array.from(document.querySelectorAll('#plugin-links .wc-assignment-sidebar, #View-0 .wc-assignment-sidebar')).filter(isAssignmentTarget);
-            if (initialized.length > 0) return initialized;
-            return Array.from(document.querySelectorAll('#plugin-links .side-block-content, #View-0 .side-block-content')).filter(isAssignmentTarget);
+            const extRoot = getExtRoot();
+            if (!extRoot) return [];
+            let outer = extRoot.querySelector('.wc-assignment-outer');
+            if (!outer) {
+                outer = document.createElement('div');
+                outer.className = 'side-block-outer wc-assignment-outer';
+                const sideBlock = document.createElement('div');
+                sideBlock.className = 'side-block';
+                const content = document.createElement('div');
+                content.className = 'side-block-content';
+                sideBlock.appendChild(content);
+                outer.appendChild(sideBlock);
+                extRoot.appendChild(outer);
+            }
+            return [outer.querySelector('.side-block-content')];
         };
 
         const renderSidebar = (pending, now) => {
@@ -1499,6 +1524,17 @@
     ;(function () {
         const GAS = 'https://script.google.com/macros/s/AKfycbyWmwlscAtSUgjNVExXFzgecdKGa6f0VAUFxoPLJAj5hV9Mf27ziPe8n5Qvtd6bglIb/exec';
 
+        const getExtRoot = () => {
+            let root = document.getElementById('wc-ext-sidebar');
+            if (root) return root;
+            const anchor = document.querySelector('#plugin-links, #View-0');
+            if (!anchor) return null;
+            root = document.createElement('div');
+            root.id = 'wc-ext-sidebar';
+            anchor.insertAdjacentElement('afterend', root);
+            return root;
+        };
+
         const getUser = () => {
             const el = document.querySelector('a[title="アカウントメニュー"] > span');
             return el ? el.textContent.trim() : '';
@@ -1642,20 +1678,16 @@
             block.appendChild(header);
             block.appendChild(body);
             wrapper.appendChild(block);
-            anchor.after(wrapper);
+            anchor.appendChild(wrapper);
             loadPosts();
         };
 
-        // renderUnreadMaterials と同じく全 #View-0 に対して挿入
+        // 自前の固定マウント先（#wc-ext-sidebar）の末尾に1つだけ挿入
         const tryBuild = () => {
-            const views = document.querySelectorAll('#plugin-links .side-block-outer, #View-0');
-            if (!views.length) return;
+            const extRoot = getExtRoot();
+            if (!extRoot) return;
             if (document.querySelector('.wc-bbs-section')) return;
-            views.forEach(view => {
-                const next = view.nextElementSibling;
-                const anchor = (next && next.classList.contains('wc-unread-material-section')) ? next : view;
-                build(anchor, view);
-            });
+            build(extRoot, null);
         };
 
         tryBuild();

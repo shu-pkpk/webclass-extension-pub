@@ -202,6 +202,20 @@
         const COURSE_CACHE_PFX  = 'wc-unread-course-';
         const UNREAD_CACHE_TTL  = 5 * 60 * 1000; // 5分
         const EXCLUDED_CATS     = new Set();
+
+        // WebClassは#plugin-links内部をJSON経由でJSレンダリングするようになり、
+        // 中の.side-block-outer等が実行タイミングによって消える／差し替わるため、
+        // #plugin-links / #View-0 の「外」に自前の固定マウント先を1つ作って使う。
+        const getExtRoot = () => {
+            let root = document.getElementById('wc-ext-sidebar');
+            if (root) return root;
+            const anchor = document.querySelector('#plugin-links, #View-0');
+            if (!anchor) return null;
+            root = document.createElement('div');
+            root.id = 'wc-ext-sidebar';
+            anchor.insertAdjacentElement('afterend', root);
+            return root;
+        };
         const MATERIAL_ACS      = document.querySelector('a[href*="acs_="]')?.href?.match(/acs_=([a-f0-9]+)/);
         const materialAcs       = MATERIAL_ACS ? '?acs_=' + MATERIAL_ACS[1] : '';
 
@@ -480,9 +494,10 @@
         const renderUnreadMaterials = items => {
             if (!items) return;
             document.querySelectorAll('.wc-unread-material-section').forEach(section => section.remove());
-            document.querySelectorAll('#plugin-links .side-block-outer, #View-0').forEach(block => {
+            const extRoot = getExtRoot();
+            if (extRoot) (() => {
                 const section = document.createElement('div');
-                section.className = `${block.className} wc-unread-material-section`;
+                section.className = 'side-block-outer wc-unread-material-section';
                 const sideBlock = document.createElement('div');
                 sideBlock.className = 'side-block';
 
@@ -582,8 +597,8 @@
                 sideBlock.appendChild(header);
                 sideBlock.appendChild(listEl);
                 section.appendChild(sideBlock);
-                block.after(section);
-            });
+                extRoot.appendChild(section);
+            })();
         };
 
         const buildPending = (overrides, rules, now) => {
@@ -646,7 +661,8 @@
                 localStorage.setItem(ANNOUNCE_KEY, JSON.stringify(state));
             }
 
-            document.querySelectorAll('#plugin-links .side-block-title, #View-0 .side-block-title').forEach(titleEl => {
+            const extRoot = getExtRoot();
+            if (extRoot) (() => {
                 const block = document.createElement('div');
                 block.className = 'wc-announcement';
 
@@ -686,8 +702,8 @@
                     block.appendChild(inner);
                 }
 
-                titleEl.parentNode.insertBefore(block, titleEl);
-            });
+                extRoot.insertBefore(block, extRoot.firstChild);
+            })();
         };
 
         const refresh = () => {
@@ -697,12 +713,21 @@
         };
 
         const getAssignmentSidebarContents = () => {
-            const isAssignmentTarget = el =>
-                !el.classList.contains('wc-unread-material-content') &&
-                !el.closest('.wc-unread-material-section');
-            const initialized = Array.from(document.querySelectorAll('#plugin-links .wc-assignment-sidebar, #View-0 .wc-assignment-sidebar')).filter(isAssignmentTarget);
-            if (initialized.length > 0) return initialized;
-            return Array.from(document.querySelectorAll('#plugin-links .side-block-content, #View-0 .side-block-content')).filter(isAssignmentTarget);
+            const extRoot = getExtRoot();
+            if (!extRoot) return [];
+            let outer = extRoot.querySelector('.wc-assignment-outer');
+            if (!outer) {
+                outer = document.createElement('div');
+                outer.className = 'side-block-outer wc-assignment-outer';
+                const sideBlock = document.createElement('div');
+                sideBlock.className = 'side-block';
+                const content = document.createElement('div');
+                content.className = 'side-block-content';
+                sideBlock.appendChild(content);
+                outer.appendChild(sideBlock);
+                extRoot.appendChild(outer);
+            }
+            return [outer.querySelector('.side-block-content')];
         };
 
         const renderSidebar = (pending, now) => {
