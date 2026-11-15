@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WebClass 改善
 // @namespace    http://tampermonkey.net/
-// @version      7.7
+// @version      7.8
 // @description  時間割グリッド表示・未提出課題一覧・未確認資料一覧・PDFパスワード自動入力・ダウンロードファイル名自動設定・掲示板・レポート設問の保存
 // @match        https://gymnast15.med.kagawa-u.ac.jp/webclass/*
 // @updateURL    https://raw.githubusercontent.com/SHUNOI7/webclass-extension-pub/main/webclass-improve.user.js
@@ -767,20 +767,21 @@
             return root;
         };
 
+        // ended: true = 前期で終わった科目。未読の資料の確認・表示から外す（課題の取得は index で対応しているので配列からは消さない）
         const COURSES_2Y = [
-            { id: '8d5215783015764ce951cc9024a8efa9', name: '分子生物学'       },
-            { id: 'fdc0989de1e818adafa59ccf8f40c39a', name: '分子遺伝学'       },
+            { id: '8d5215783015764ce951cc9024a8efa9', name: '分子生物学'       , ended: true },
+            { id: 'fdc0989de1e818adafa59ccf8f40c39a', name: '分子遺伝学'       , ended: true },
             { id: '3c58a2eebd8d277e8a23660cba8607f2', name: '医学と研究'       },
             { id: '38a9d09f451ee1cb82f6c6770d88ca9d', name: '医学・医療と社会'  },
-            { id: '14f26982e6d4628008ca1272a3a3cfcd', name: '医用化学Ⅱ'       },
+            { id: '14f26982e6d4628008ca1272a3a3cfcd', name: '医用化学Ⅱ'       , ended: true },
             { id: '1af3888f3b4f25f3c99c6d09ca8bdbf7', name: '医療倫理学'       },
             { id: '9b3e1287ccdd818baae60be6ec73c9c1', name: '患者との出会い'    },
             { id: '19e2e404088da5a87f17b10be54392ce', name: '早期医学実習Ⅱ'   },
             { id: '49f9ee1ac60effa5895a47682fb6198e', name: '生化学'           },
             { id: '235d2308e5452e1b8e1cbcd801b9d6e2', name: '生理学Ⅱ'        },
-            { id: '6d5e784a3c6676d64fae08ec8417ae70', name: '生理学Ⅰ'        },
-            { id: '06b305e2e2aefec207ec25f0bf93018e', name: '細胞生物学'       },
-            { id: '28e51271a617bb1de7d40b2472c43118', name: '行動科学'         },
+            { id: '6d5e784a3c6676d64fae08ec8417ae70', name: '生理学Ⅰ'        , ended: true },
+            { id: '06b305e2e2aefec207ec25f0bf93018e', name: '細胞生物学'       , ended: true },
+            { id: '28e51271a617bb1de7d40b2472c43118', name: '行動科学'         , ended: true },
             { id: '6b114e2b135f7aac169bc428f00951aa', name: '解剖学Ⅱ'        },
             { id: 'aea2184cf7cd67f5ea205f70e8a9a8ab', name: '解剖学Ⅰ'        },
         ];
@@ -853,7 +854,7 @@
             Questionnaire: 'アンケート',
         }[category] || category || '');
 
-        const getCachedUnreadMaterials = now => COURSES_2Y.flatMap(c => {
+        const getCachedUnreadMaterials = now => COURSES_2Y.filter(c => !c.ended).flatMap(c => {
             try {
                 const cached = JSON.parse(localStorage.getItem(COURSE_CACHE_PFX + c.id) || 'null');
                 if (!cached || now - cached.ts > UNREAD_CACHE_TTL) return [];
@@ -870,7 +871,7 @@
             return cachedResults.flatMap((courseItems, i) => {
                 if (!Array.isArray(courseItems)) return [];
                 const course = COURSES_2Y[i];
-                if (!course) return [];
+                if (!course || course.ended) return [];
                 return courseItems.filter(item => {
                     if (!item.start_date || !item.end_date) return false;
                     const startDate = new Date(item.start_date);
@@ -1007,7 +1008,7 @@
 
         const fetchMissingCourseMaterials = async () => {
             if (!cachedResults || materialScan.active) return;
-            const targets = COURSES_2Y.map((course, index) => ({ course, index }));
+            const targets = COURSES_2Y.map((course, index) => ({ course, index })).filter(({ course }) => !course.ended);
             materialScan.total = targets.length;
             materialScan.done = 0;
             materialScan.current = '';
