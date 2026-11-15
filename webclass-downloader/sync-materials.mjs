@@ -291,7 +291,7 @@ function saveTextNote({ course, mat, destDir, info, period, bodies, pdfNames, te
     if (bodies.length) lines.push('## 本文', '', bodies.join('\n\n---\n\n'), '');
     writeFileSync(notePath, lines.join('\n'));
 
-    texts[mat.contentsId] = { path: notePath, hash };
+    texts[mat.contentsId] = { ...prev, path: notePath, hash };
     saveTexts(texts);
     return prev ? 'updated' : 'new';
 }
@@ -511,11 +511,13 @@ async function main() {
             continue;
         }
 
-        const materials = parseMaterialLinks(courseHtml);
+        // 一問一答・アンケート・掲示板・自習などは PDF も文章もないので、資料とレポートだけ見る
+        const materials = parseMaterialLinks(courseHtml).filter(m => listMode || /資料|レポート/.test(m.category));
         if (!listMode) {
             const textTodo = materials.filter(m => downloaded.has(m.contentsId) && (!texts[m.contentsId] || refreshText)).length;
-            const dlTodo = materials.filter(m => !downloaded.has(m.contentsId)).length;
-            console.log(`[${course.name}] 確認中（未取得の資料 ${dlTodo}件・文章の確認 ${textTodo}件）`);
+            const dlTodo   = materials.filter(m => !downloaded.has(m.contentsId) && !texts[m.contentsId]?.noPdf).length;
+            const waitPdf  = materials.filter(m => !downloaded.has(m.contentsId) && texts[m.contentsId]?.noPdf).length;
+            console.log(`[${course.name}] 新しい資料 ${dlTodo}件・文章の確認 ${textTodo}件${waitPdf ? `（PDF待ちの再確認 ${waitPdf}件）` : ''}`);
         }
 
         if (listMode) {
@@ -581,7 +583,10 @@ async function main() {
             if (!files.length) {
                 // PDF未掲載の場合はdownloaded扱いにしない。
                 // 次回実行時に再チェックし、PDFが追加され次第自動でDLする。
-                noPdf.push({ course: course.name, name: mat.name });
+                // 2回目以降は「PDF待ち」として静かに再確認する（一覧には初回だけ出す）
+                if (!texts[mat.contentsId]?.noPdf) noPdf.push({ course: course.name, name: mat.name });
+                texts[mat.contentsId] = { path: null, hash: null, ...texts[mat.contentsId], noPdf: true };
+                saveTexts(texts);
                 continue;
             }
 
@@ -633,7 +638,7 @@ async function main() {
         }
     }
 
-    const remaining = allPending.filter(({ mat }) => !downloaded.has(mat.contentsId));
+    const remaining = allPending.filter(({ mat }) => !downloaded.has(mat.contentsId) && (listMode || !texts[mat.contentsId]?.noPdf));
     if (remaining.length > 0) {
         console.log(`\n── 未ダウンロード ${remaining.length}件 ──`);
         for (const { course, mat } of remaining) {
