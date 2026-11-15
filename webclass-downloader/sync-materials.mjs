@@ -368,7 +368,7 @@ function moveEntry(srcPath, destPath, isDir) {
 // ── Downloads フォルダ（サブフォルダ含む）から classes/ へ格納 ────────
 // フォルダ名自体が「folder_名前」に一致する場合はフォルダごと移動し、
 // 一致しないフォルダは中に潜って個別のファイルを見る。
-function sortDownloads() {
+function sortDownloads({ quiet = false } = {}) {
     if (!existsSync(DOWNLOADS_DIR)) {
         console.error(`Downloadsフォルダが見つかりません: ${DOWNLOADS_DIR}`);
         console.error('DOWNLOADS_DIR 環境変数で指定してください');
@@ -449,7 +449,7 @@ function sortDownloads() {
     processDir(DOWNLOADS_DIR);
 
     if (moved.length === 0 && skipped.length === 0) {
-        console.log('対象ファイルはありませんでした');
+        if (!quiet) console.log('対象ファイルはありませんでした');
     }
     if (moved.length > 0) {
         console.log(`\n── 格納 ${moved.length}件 ──`);
@@ -480,7 +480,7 @@ async function main() {
     const listMode = process.argv.includes('--list');
 
     // 拡張機能からの自動振り分けが動かなかった分の取りこぼし対策として、本体実行時にも振り分ける
-    if (!listMode && existsSync(DOWNLOADS_DIR)) sortDownloads();
+    if (!listMode && existsSync(DOWNLOADS_DIR)) sortDownloads({ quiet: true });
 
     console.log('ログイン中...');
     const jar        = await login(WEBCLASS_ID, WEBCLASS_PASSWORD);
@@ -512,6 +512,11 @@ async function main() {
         }
 
         const materials = parseMaterialLinks(courseHtml);
+        if (!listMode) {
+            const textTodo = materials.filter(m => downloaded.has(m.contentsId) && (!texts[m.contentsId] || refreshText)).length;
+            const dlTodo = materials.filter(m => !downloaded.has(m.contentsId)).length;
+            console.log(`[${course.name}] 確認中（新しい資料 ${dlTodo}件・文章の確認 ${textTodo}件）`);
+        }
 
         if (listMode) {
             if (materials.length === 0) continue;
