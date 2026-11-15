@@ -49,10 +49,10 @@ Tampermonkey 用ユーザースクリプト（Chrome拡張機能版と並行し�
    - ▲で最小化、▼クリックで再展開（状態は `localStorage: wc-announcement` に保存）
    - Gist URL: `https://gist.githubusercontent.com/SHUNOI7/b5b36b026e7e4bfa7a77c02819bfb237/raw/gistfile1.txt`
 
-5. **レポート設問の自動保存**（Chrome拡張版のみ。`content.js` の `saveReportQuestion` と `background.js`）
+5. **レポート設問の保存**（Chrome拡張版は自動、Tampermonkey版は解答画面右下の「📝 設問を保存」ボタン。`saveReportQuestion`）
    - 自分で「開始」を押してレポートの解答画面（`dqstn_answer.php`）が開いたとき、設問の文章（`question_url` = `dqstn_question.php`）・字数制限・「開始」前の説明文・利用可能期間を Markdown にまとめ、添付PDFがあればそれも一緒にダウンロードフォルダに保存する
    - ファイル名は `{講義フォルダ}_レポート-{課題名}.md`。`sync-webclass --sort` で `classes/{講義}/assignments/` に振り分けられる
-   - 保存済みかどうかは `chrome.storage.local` の `wc-saved-reports`（`contentsId:ページ番号`）で管理し、同じ設問は2回保存しない
+   - 保存済みかどうかは `chrome.storage.local` の `wc-saved-reports`（`contentsId:ページ番号`）で管理し、同じ設問は2回保存しない（拡張版のみ。Tampermonkey版はボタンを押したときだけ保存）
    - **拡張機能やスクリプトから「開始」を押すことはしない。** 押すだけで API の `answer_datetime` が入り、提出済みと誤判定されるため
 
 **使用API**:

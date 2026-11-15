@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         WebClass 改善
 // @namespace    http://tampermonkey.net/
-// @version      7.6
-// @description  時間割グリッド表示・未提出課題一覧・未確認資料一覧・PDFパスワード自動入力・ダウンロードファイル名自動設定・掲示板
+// @version      7.7
+// @description  時間割グリッド表示・未提出課題一覧・未確認資料一覧・PDFパスワード自動入力・ダウンロードファイル名自動設定・掲示板・レポート設問の保存
 // @match        https://gymnast15.med.kagawa-u.ac.jp/webclass/*
 // @updateURL    https://raw.githubusercontent.com/SHUNOI7/webclass-extension-pub/main/webclass-improve.user.js
 // @downloadURL  https://raw.githubusercontent.com/SHUNOI7/webclass-extension-pub/main/webclass-improve.user.js
@@ -351,6 +351,167 @@
         try { await wcDownload(fileUrl); }
         catch (_) { pdfBtn.click(); }
     }, true);
+
+    // ── レポート設問の保存（ボタン） ─────────────────────────────────
+    // 自分で「開始」を押してレポートの解答画面（dqstn_answer.php）が開いたとき、
+    // 右下の「設問を保存」ボタンで設問・解答条件・説明文・添付ファイルをダウンロードする。
+    // ファイル名は「{講義フォルダ}_レポート-{課題名}.md」。
+    // ※ スクリプトから「開始」を押すことは絶対にしない（押すだけで解答日時が記録されるため）
+    if (location.pathname.includes('dqstn_answer.php')) {
+        const addSaveButton = () => {
+            if (document.getElementById('wc-save-report') || !document.querySelector('[name="question_url"]')) return;
+            const b = document.createElement('button');
+            b.id = 'wc-save-report';
+            b.type = 'button';
+            b.textContent = '📝 設問を保存';
+            b.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:99999;padding:10px 14px;border:none;border-radius:8px;background:#1a73e8;color:#fff;font-size:14px;cursor:pointer;box-shadow:0 2px 6px rgba(0,0,0,.3)';
+            b.addEventListener('click', async () => {
+                b.disabled = true; b.textContent = '保存中…';
+                try { await saveReportQuestion(); b.textContent = '✅ 保存しました'; }
+                catch (e) { console.warn('[WC] レポート設問の保存に失敗', e); b.textContent = '⚠ 保存に失敗'; }
+                setTimeout(() => { b.disabled = false; b.textContent = '📝 設問を保存'; }, 3000);
+            });
+            (document.body || document.documentElement).appendChild(b);
+        };
+        if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', addSaveButton);
+        else addSaveButton();
+    }
+
+    async function saveReportQuestion() {
+        // answer_form は table 内にあり、パーサによっては input が form の子孫にならないので name で直接探す
+        const field = n => document.querySelector(`[name="${n}"]`)?.value || '';
+        const questionUrl = field('question_url');
+        if (!questionUrl) throw new Error('question_url が見つからない');
+
+        let contentsId = null;
+        try { contentsId = JSON.parse(document.getElementById('json-data').textContent).contents_id; } catch (_) {}
+
+        const btn  = new URLSearchParams(field('button_url').split('?')[1] || '');
+        const page    = Number(field('page') || btn.get('page') || 1);
+        const endPage = Number(btn.get('end_page') || 1);
+        const contentsName = btn.get('contents_name') || contentsId || 'レポート';
+        const courseName   = btn.get('course_name') || '';
+
+        const qParams = new URLSearchParams(questionUrl.split('?')[1] || '');
+        const b64 = s => { try { return atob(s || ''); } catch (_) { return ''; } };
+        const contentsUrl = b64(qParams.get('contents_url'));
+        const courseId = contentsUrl.match(/\/course\/[a-f0-9]{2}\/([a-f0-9]{32})\//)?.[1] || null;
+
+        // HTML → テキスト（改行・リンクは残す）
+        const toText = root => {
+            const clone = root.cloneNode(true);
+            clone.querySelectorAll('script, style, textarea, input, select, button').forEach(n => n.remove());
+            clone.querySelectorAll('a[href]').forEach(a => {
+                const label = a.textContent.trim();
+                const href = new URL(a.getAttribute('href'), location.href).href;
+                a.replaceWith(label && label !== href ? `[${label}](${href})` : href);
+            });
+            clone.querySelectorAll('br').forEach(br => br.replaceWith('\n'));
+            clone.querySelectorAll('p, div, li, tr, h1, h2, h3, h4, h5, h6').forEach(el => el.append('\n'));
+            return clone.textContent
+                .replace(/ /g, ' ')
+                .split('\n').map(l => l.trim()).join('\n')
+                .replace(/\n{3,}/g, '\n\n')
+                .trim();
+        };
+
+        // 添付ファイル候補（/webclass/data/course/... への直リンク、または loadit.php?file=...）
+        const attachments = new Set();
+        const collectAttachments = (doc, baseUrl) => {
+            doc.querySelectorAll('a[href], iframe[src], frame[src], embed[src], object[data], img[src]').forEach(el => {
+                const raw = el.getAttribute('href') || el.getAttribute('src') || el.getAttribute('data');
+                if (!raw) return;
+                const u = new URL(raw, baseUrl);
+                if (u.pathname.includes('loadit.php') && u.searchParams.get('file')) {
+                    attachments.add(new URL(u.searchParams.get('file'), location.origin).href);
+                } else if (/\/webclass\/data\/course\//.test(u.pathname) && !/\.(png|jpe?g|gif|svg)$/i.test(u.pathname)) {
+                    attachments.add(u.href);
+                }
+            });
+        };
+
+        // 設問ページ（フレームセットなら1階層だけ中も見る）
+        const fetchDoc = async url => {
+            const r = await fetch(url, { credentials: 'same-origin' });
+            return new DOMParser().parseFromString(await r.text(), 'text/html');
+        };
+        const qUrl = new URL(questionUrl, location.href).href;
+        const qDoc = await fetchDoc(qUrl);
+        collectAttachments(qDoc, qUrl);
+        let questionText = qDoc.body ? toText(qDoc.body) : '';
+        for (const fr of qDoc.querySelectorAll('frame[src], iframe[src]')) {
+            const src = new URL(fr.getAttribute('src'), qUrl);
+            if (src.pathname.includes('loadit.php')) continue;
+            const sub = await fetchDoc(src.href);
+            collectAttachments(sub, src.href);
+            if (sub.body) questionText += '\n' + toText(sub.body);
+        }
+        questionText = questionText.trim();
+
+        // 字数制限などの解答条件（解答画面側に出ている）
+        const conditions = [...document.querySelectorAll('.qstnoptions .blue_moji, .qstnoptions .hint')]
+            .map(el => el.textContent.replace(/ /g, ' ').trim()).filter(Boolean);
+        if (!conditions.length) {
+            const lines = (document.body?.innerText || document.body?.textContent || '').split('\n')
+                .map(l => l.replace(/ /g, ' ').trim())
+                .filter(l => l.length < 200 && /字数制限|最小\s*\d+\s*文字|最大\s*\d+\s*文字|ファイル形式|拡張子/.test(l));
+            conditions.push(...new Set(lines));
+        }
+
+        // 「開始」前の説明文と利用可能期間（GET で読むだけ）
+        let info = '', period = '';
+        if (contentsId) {
+            try {
+                const infoDoc = await fetchDoc(`/webclass/show_info.php?set_contents_id=${contentsId}&language=JAPANESE`);
+                const td = infoDoc.querySelector('#ContentInfo td');
+                if (td) {
+                    const t = toText(td);
+                    const m = t.match(/¤?\s*利用可能時間\s*\[([^\]]*)\]/);
+                    period = m ? m[1].trim() : '';
+                    info = t.replace(/¤?\s*利用可能時間\s*\[[^\]]*\]/g, '').trim();
+                }
+            } catch (_) {}
+        }
+
+        const pageSuffix = endPage > 1 ? `-p${page}` : '';
+        const folder = courseId ? COURSE_FOLDER_MAP[courseId] : null;
+        const base = ((folder ? folder + '_' : '') + `レポート-${contentsName}${pageSuffix}`)
+            .replace(/[/\\:*?"<>|]/g, '-').replace(/\s+/g, ' ').trim();
+        const now = new Date().toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo' });
+        const fileParam = b64(qParams.get('file'));
+        const md = [
+            `# ${contentsName}${endPage > 1 ? `（${page}/${endPage}ページ）` : ''}`,
+            '',
+            `- 講義: ${courseName}`,
+            ...(period ? [`- 利用可能期間: ${period}`] : []),
+            ...(attachments.size ? [`- 添付: ${attachments.size}件（同じ名前の .pdf 等で保存）`] : []),
+            ...(fileParam && !attachments.size ? [`- 添付: ${fileParam}（自動取得できず。WebClass で確認）`] : []),
+            `- 保存: ${now}`,
+            '',
+            ...(info ? ['## 説明', '', info, ''] : []),
+            '## 設問', '', questionText || '（設問の文章なし）', '',
+            ...(conditions.length ? ['## 解答条件', '', ...conditions.map(c => `- ${c}`), ''] : []),
+        ].join('\n');
+
+        const saveBlob = (blob, name) => {
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url; a.download = name;
+            const container = document.body || document.documentElement;
+            container.appendChild(a); a.click(); container.removeChild(a);
+            setTimeout(() => URL.revokeObjectURL(url), 2000);
+        };
+        saveBlob(new Blob([md], { type: 'text/markdown;charset=utf-8' }), `${base}.md`);
+
+        const list = [...attachments];
+        for (const [i, url] of list.entries()) {
+            const ext = (decodeURIComponent(url.split('?')[0]).match(/\.([a-z0-9]+)$/i)?.[1] || 'pdf').toLowerCase();
+            const resp = await fetch(url, { credentials: 'include' });
+            if (!resp.ok) continue;
+            saveBlob(await resp.blob(), `${base}${list.length > 1 ? `-${i + 1}` : ''}.${ext}`);
+        }
+        console.log(`[WC] レポート設問を保存: ${base}`);
+    }
 
     // コースページから courseId を保存
     const coursePageMatch = location.pathname.match(/\/course\.php\/([a-f0-9]+)\//);
