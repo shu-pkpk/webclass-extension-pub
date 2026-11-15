@@ -1,2 +1,5 @@
 webclass-downloader/.env
 webclass-downloader/downloaded.json
+webclass-downloader/investigate-out/
+webclass-downloader/texts.json
+native-host/host.log

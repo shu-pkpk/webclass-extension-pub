@@ -2,7 +2,11 @@
  * WebClass 講義資料一括ダウンロードスクリプト
  *
  * 使い方:
- *   node sync-materials.mjs
+ *   node sync-materials.mjs                 PDFのダウンロード＋文章の保存
+ *   node sync-materials.mjs --refresh-text  保存済みの資料も含め、全資料の文章を取り直す（教員による追記・修正の検出）
+ *
+ * 文章（資料を開いたときの「開始」前の説明文・テキストだけの連絡の本文）は
+ * 各講義フォルダの 連絡/ に Markdown で保存する。
  *
  * 環境変数:
  *   WEBCLASS_ID       WebClass ログインID
@@ -10,7 +14,8 @@
  *   CLASSES_DIR       保存先ルート（デフォルト: ~/study/classes）
  */
 
-import { createWriteStream, existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'fs';
+import { createHash } from 'crypto';
+import { copyFileSync, cpSync, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'fs';
 import { pipeline } from 'stream/promises';
 import { homedir } from 'os';
 import path from 'path';
@@ -32,7 +37,18 @@ const WEBCLASS = 'https://gymnast15.med.kagawa-u.ac.jp/webclass';
 const WEBCLASS_ID       = process.env.WEBCLASS_ID;
 const WEBCLASS_PASSWORD = process.env.WEBCLASS_PASSWORD;
 const CLASSES_DIR       = process.env.CLASSES_DIR   ?? path.join(homedir(), 'study', 'classes');
+const ARCHIVE_DIR       = process.env.ARCHIVE_DIR    ?? path.join(homedir(), 'study', 'archive', '2nd-year');
 const DOWNLOADS_DIR     = process.env.DOWNLOADS_DIR ?? '/mnt/c/Users/delta/Downloads';
+
+// 前期終了講義は classes/ から archive/2nd-year/ へ移動されるため、
+// classes/ に無ければ archive/2nd-year/ を保存先として使う。
+function resolveDestDir(folder) {
+    const classesPath = path.join(CLASSES_DIR, folder);
+    if (existsSync(classesPath)) return classesPath;
+    const archivePath = path.join(ARCHIVE_DIR, folder);
+    if (existsSync(archivePath)) return archivePath;
+    return null;
+}
 
 const DOWNLOADED_LOG  = path.join(SCRIPT_DIR_EARLY, 'downloaded.json');
 
@@ -41,6 +57,15 @@ function loadDownloaded() {
 }
 function saveDownloaded(set) {
     writeFileSync(DOWNLOADED_LOG, JSON.stringify([...set], null, 2));
+}
+
+// 文章の保存状況 { contentsId: { path, hash } }
+const TEXTS_LOG = path.join(SCRIPT_DIR_EARLY, 'texts.json');
+function loadTexts() {
+    try { return JSON.parse(readFileSync(TEXTS_LOG, 'utf8')); } catch { return {}; }
+}
+function saveTexts(obj) {
+    writeFileSync(TEXTS_LOG, JSON.stringify(obj, null, 2));
 }
 
 const COURSES = [
@@ -155,22 +180,120 @@ async function getTextbookFiles(contentsId, courseId, jar) {
     parseCookies(r, jar);
     const html = await r.text();
     const m = html.match(/<script[^>]*id="json-data"[^>]*>([\s\S]*?)<\/script>/);
-    if (!m) return [];
+    if (!m) return { files: [], textPages: [] };
     let cfg;
-    try { cfg = JSON.parse(m[1]); } catch { return []; }
-    if (!cfg.text_urls) return [];
+    try { cfg = JSON.parse(m[1]); } catch { return { files: [], textPages: [] }; }
+    if (!cfg.text_urls) return { files: [], textPages: [] };
 
     const ch2 = courseId.slice(0, 2);
     const files = [];
+    const textPages = [];   // file= が空のページ（本文がHTMLで書かれたテキストだけのページ）
     for (const [, pageUrl] of Object.entries(cfg.text_urls)) {
         const fileParam = new URL(`https://x${pageUrl}`).searchParams.get('file');
-        if (!fileParam) continue;
+        if (!fileParam) { textPages.push(`${WEBCLASS}${pageUrl.replace(/^\/webclass/, '')}`); continue; }
         const filePath = decodeURIComponent(fileParam);
         if (!filePath.match(/\.(pdf|pptx?|docx?)$/i)) continue;
         const url = `${WEBCLASS}/data/course/${ch2}/${courseId}/${filePath}`;
         files.push(url);
     }
-    return files;
+    return { files, textPages };
+}
+
+// ── HTML → プレーンテキスト（改行・リンクは残す） ─────────────────────
+function htmlToText(html) {
+    return html
+        .replace(/\r\n?/g, '\n')
+        .replace(/\n/g, ' ')                      // HTML上の改行は空白扱い（改行は <br>/<p> で表現される）
+        .replace(/<script[\s\S]*?<\/script>/gi, '')
+        .replace(/<style[\s\S]*?<\/style>/gi, '')
+        .replace(/<a[^>]+href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi, (_, href, t) => {
+            const label = t.replace(/<[^>]+>/g, '').trim();
+            const url = href.replace(/&amp;/g, '&');
+            return !label || label === url ? url : `[${label}](${url})`;
+        })
+        .replace(/<br\s*\/?>/gi, '\n')
+        .replace(/<\/(p|div|li|tr|h[1-6])>/gi, '\n')
+        .replace(/<li[^>]*>/gi, '・')
+        .replace(/<[^>]+>/g, '')
+        .replace(/&nbsp;?/g, ' ')
+        .replace(/&curren;/g, '¤')
+        .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
+        .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16)))
+        .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&')
+        .split('\n').map(l => l.replace(/[ \t\u3000]+$/g, '').replace(/^[ \t]+/, '')).filter(l => l !== '・').join('\n')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim();
+}
+
+// ── 資料を開いたときの「開始」前の説明文（show_info.php の #ContentInfo）
+// GET で表示するだけなので、受験開始などの副作用はない
+async function getContentInfo(contentsId, jar) {
+    const r = await fetch(`${WEBCLASS}/show_info.php?set_contents_id=${contentsId}&language=JAPANESE`,
+        { headers: { Cookie: cookieStr(jar) }, redirect: 'follow' });
+    parseCookies(r, jar);
+    const html = await r.text();
+    const td = html.match(/id=['"]ContentInfo['"][\s\S]*?<TD>([\s\S]*?)<\/td>\s*<\/tr>\s*<\/table>/i)?.[1] ?? '';
+    let text = htmlToText(td);
+    // 「¤ 利用可能時間 [開始〜終了]」は本文から外し、期間として別に返す（レポートの締切に相当）
+    const PERIOD_RE = /¤?\s*利用可能時間\s*\[([^\]]*)\]/;
+    const period = text.match(PERIOD_RE)?.[1]?.trim() ?? null;
+    text = text.replace(new RegExp(PERIOD_RE.source, 'g'), '').replace(/\n{3,}/g, '\n\n').trim();
+    return { text, period };
+}
+
+// ── テキストだけのページ本文（txtbk_show_text.php） ─────────────────
+async function getTextPageBodies(urls, jar) {
+    const bodies = [];
+    for (const url of urls) {
+        const r = await fetch(url, { headers: { Cookie: cookieStr(jar) }, redirect: 'follow' });
+        parseCookies(r, jar);
+        const html = await r.text();
+        const body = html.match(/<body[^>]*>([\s\S]*)<\/body>/i)?.[1] ?? html;
+        const text = htmlToText(body).replace(/^-?\s*WebClass\s*/, '').trim();
+        if (text) bodies.push(text);
+    }
+    return bodies;
+}
+
+// ── 文章を 連絡/ に Markdown で保存 ─────────────────────────────────
+// 戻り値: 'new' | 'updated' | null（変化なし・文章なし）
+function saveTextNote({ course, mat, destDir, info, period, bodies, pdfNames, texts }) {
+    if (!info && bodies.length === 0) return null;
+    const hash = createHash('sha1').update(JSON.stringify([info, period, bodies])).digest('hex');
+    const prev = texts[mat.contentsId];
+    if (prev?.hash === hash && existsSync(prev.path)) return null;
+
+    const noteDir = path.join(destDir, '連絡');
+    mkdirSync(noteDir, { recursive: true });
+
+    let notePath = prev?.path && existsSync(path.dirname(prev.path)) ? prev.path : null;
+    if (!notePath) {
+        const prefix = mat.category === '資料' ? '' : `${mat.category}-`;
+        notePath = path.join(noteDir, inferFilename(mat.name, 'md', 1, 1, prefix));
+        // 同名ファイルが別の資料のものなら contentsId を付けて区別
+        const taken = new Set(Object.entries(texts).filter(([id]) => id !== mat.contentsId).map(([, v]) => v.path));
+        if (taken.has(notePath)) notePath = notePath.replace(/\.md$/, `-${mat.contentsId.slice(0, 6)}.md`);
+    }
+
+    const now = new Date().toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo' });
+    const lines = [
+        `# ${mat.name}`,
+        '',
+        `- 講義: ${course.name}`,
+        `- 種別: ${mat.category}`,
+        ...(period ? [`- 利用可能期間: ${period}`] : []),
+        ...(pdfNames.length ? [`- 添付: ${pdfNames.join(', ')}`] : []),
+        `- 取得: ${now}${prev ? '（更新）' : ''}`,
+        `- WebClass: ${WEBCLASS}/course.php/${course.id}/login`,
+        '',
+    ];
+    if (info)   lines.push('## 説明', '', info, '');
+    if (bodies.length) lines.push('## 本文', '', bodies.join('\n\n---\n\n'), '');
+    writeFileSync(notePath, lines.join('\n'));
+
+    texts[mat.contentsId] = { path: notePath, hash };
+    saveTexts(texts);
+    return prev ? 'updated' : 'new';
 }
 
 // ── ファイル名推定（命名規則に従ってリネーム） ───────────────────────
@@ -226,7 +349,25 @@ async function downloadFile(url, destPath, jar) {
     await pipeline(r.body, createWriteStream(destPath));
 }
 
-// ── Downloads フォルダから classes/ へ格納 ──────────────────────────
+// ── ファイル/ディレクトリの移動（別デバイス時はコピー＋削除） ────────
+function moveEntry(srcPath, destPath, isDir) {
+    try {
+        renameSync(srcPath, destPath);
+    } catch (e) {
+        if (e.code !== 'EXDEV') throw e;
+        if (isDir) {
+            cpSync(srcPath, destPath, { recursive: true });
+            rmSync(srcPath, { recursive: true, force: true });
+        } else {
+            copyFileSync(srcPath, destPath);
+            unlinkSync(srcPath);
+        }
+    }
+}
+
+// ── Downloads フォルダ（サブフォルダ含む）から classes/ へ格納 ────────
+// フォルダ名自体が「folder_名前」に一致する場合はフォルダごと移動し、
+// 一致しないフォルダは中に潜って個別のファイルを見る。
 function sortDownloads() {
     if (!existsSync(DOWNLOADS_DIR)) {
         console.error(`Downloadsフォルダが見つかりません: ${DOWNLOADS_DIR}`);
@@ -234,40 +375,78 @@ function sortDownloads() {
         process.exit(1);
     }
 
-    const files = readdirSync(DOWNLOADS_DIR);
     const moved = [];
     const skipped = [];
 
-    for (const filename of files) {
-        const m = filename.match(/^([a-z][a-z0-9-]+)_(.+)$/);
-        if (!m) continue;
+    function processDir(dir) {
+        for (const entry of readdirSync(dir, { withFileTypes: true })) {
+            const fullPath = path.join(dir, entry.name);
+            const m = entry.name.match(/^([a-z][a-z0-9-]+)_(.+)$/);
 
-        const [, folder, rest] = m;
-        const course = COURSES.find(c => c.folder === folder);
-        if (!course) continue;
+            if (entry.isDirectory()) {
+                const course = m && COURSES.find(c => c.folder === m[1]);
+                if (!course) {
+                    processDir(fullPath);
+                    continue;
+                }
 
-        const extMatch = rest.match(/\.([^.]+)$/);
-        if (!extMatch) continue;
-        const ext = extMatch[1];
-        const baseName = rest.slice(0, -(ext.length + 1));
+                const destDir = resolveDestDir(course.folder);
+                if (!destDir) {
+                    console.log(`[${course.name}] 保存先なし → スキップ: ${entry.name}/`);
+                    continue;
+                }
 
-        const destDir = path.join(CLASSES_DIR, folder);
-        if (!existsSync(destDir)) {
-            console.log(`[${course.name}] 保存先なし → スキップ: ${filename}`);
-            continue;
+                const newName = m[2];
+                const destPath = path.join(destDir, newName);
+                if (existsSync(destPath)) {
+                    skipped.push({ course: course.name, filename: `${entry.name}/`, newName: `${newName}/` });
+                    continue;
+                }
+
+                moveEntry(fullPath, destPath, true);
+                moved.push({ course: course.name, from: `${path.relative(DOWNLOADS_DIR, fullPath)}/`, to: `${newName}/` });
+                continue;
+            }
+
+            if (!m) continue;
+            // ダウンロード途中のファイル（Chrome の .crdownload 等）は触らない
+            if (/\.(crdownload|part|tmp|download)$/i.test(entry.name)) continue;
+            const [, folder, rest] = m;
+            const course = COURSES.find(c => c.folder === folder);
+            if (!course) continue;
+
+            const extMatch = rest.match(/\.([^.]+)$/);
+            if (!extMatch) continue;
+            const ext = extMatch[1];
+            const baseName = rest.slice(0, -(ext.length + 1));
+
+            const courseDir = resolveDestDir(folder);
+            if (!courseDir) {
+                console.log(`[${course.name}] 保存先なし → スキップ: ${entry.name}`);
+                continue;
+            }
+
+            // 拡張機能が保存したレポート設問（{folder}_レポート-....md/.pdf）は assignments/ へ
+            const isReport = baseName.startsWith('レポート-');
+            const destDir  = isReport ? path.join(courseDir, 'assignments') : courseDir;
+            if (isReport) mkdirSync(destDir, { recursive: true });
+
+            const newName = isReport
+                ? inferFilename(baseName.slice('レポート-'.length), ext, 1, 1, 'レポート-')
+                : inferFilename(baseName, ext, 1, 1);
+            const destPath = path.join(destDir, newName);
+
+            if (existsSync(destPath)) {
+                skipped.push({ course: course.name, filename: entry.name, newName });
+                continue;
+            }
+
+            moveEntry(fullPath, destPath, false);
+            moved.push({ course: course.name, from: path.relative(DOWNLOADS_DIR, fullPath), to: isReport ? `assignments/${newName}` : newName });
         }
-
-        const newName = inferFilename(baseName, ext, 1, 1);
-        const destPath = path.join(destDir, newName);
-
-        if (existsSync(destPath)) {
-            skipped.push({ course: course.name, filename, newName });
-            continue;
-        }
-
-        renameSync(path.join(DOWNLOADS_DIR, filename), destPath);
-        moved.push({ course: course.name, from: filename, to: newName });
     }
+
+    processDir(DOWNLOADS_DIR);
 
     if (moved.length === 0 && skipped.length === 0) {
         console.log('対象ファイルはありませんでした');
@@ -300,20 +479,26 @@ async function main() {
 
     const listMode = process.argv.includes('--list');
 
+    // 拡張機能からの自動振り分けが動かなかった分の取りこぼし対策として、本体実行時にも振り分ける
+    if (!listMode && existsSync(DOWNLOADS_DIR)) sortDownloads();
+
     console.log('ログイン中...');
     const jar        = await login(WEBCLASS_ID, WEBCLASS_PASSWORD);
     const downloaded = loadDownloaded();
+    const texts      = loadTexts();
+    const refreshText = process.argv.includes('--refresh-text');
     console.log('ログイン完了');
 
     const newFiles = [];
     const noPdf = [];
+    const newTexts = [];
     const allPending = [];
 
     for (const course of COURSES) {
         if (!course.folder) continue;
 
-        const destDir = path.join(CLASSES_DIR, course.folder);
-        if (!existsSync(destDir)) {
+        const destDir = resolveDestDir(course.folder);
+        if (!destDir) {
             console.log(`[${course.name}] 保存先なし → スキップ`);
             continue;
         }
@@ -341,25 +526,57 @@ async function main() {
 
         for (const mat of materials) {
             if (!downloaded.has(mat.contentsId)) allPending.push({ course: course.name, mat });
-            if (downloaded.has(mat.contentsId)) continue;
+
+            // DL済みの資料：文章が未保存（この機能の追加前に取得したもの）か --refresh-text のときだけ文章を取る
+            if (downloaded.has(mat.contentsId)) {
+                if (texts[mat.contentsId] && !refreshText) continue;
+                try {
+                    const { text: info, period } = await getContentInfo(mat.contentsId, jar);
+                    await fetch(`${WEBCLASS}/do_contents.php?reset_status=1&set_contents_id=${mat.contentsId}`, {
+                        headers: { Cookie: cookieStr(jar) }, redirect: 'follow',
+                    }).then(r => { parseCookies(r, jar); return r.text(); }).catch(() => {});
+                    const { textPages } = await getTextbookFiles(mat.contentsId, course.id, jar);
+                    const bodies = await getTextPageBodies(textPages, jar);
+                    const res = saveTextNote({ course, mat, destDir, info, period, bodies, pdfNames: [], texts });
+                    if (res) newTexts.push({ course: course.name, name: mat.name, res });
+                    // 文章がない資料も「確認済み」として記録し、次回以降は見に行かない
+                    if (!texts[mat.contentsId]) { texts[mat.contentsId] = { path: null, hash: null }; saveTexts(texts); }
+                } catch (e) {
+                    console.warn(`  [${mat.name}] 文章取得失敗: ${e.message}`);
+                }
+                continue;
+            }
 
             // do_contents を叩いてセッション状態を確立（リダイレクトは無視）
             await fetch(`${WEBCLASS}/do_contents.php?reset_status=1&set_contents_id=${mat.contentsId}`, {
                 headers: { Cookie: cookieStr(jar) }, redirect: 'follow',
             }).then(r => { parseCookies(r, jar); return r.text(); }).catch(() => {});
 
-            let files;
+            let files, textPages;
             try {
-                files = await getTextbookFiles(mat.contentsId, course.id, jar);
+                ({ files, textPages } = await getTextbookFiles(mat.contentsId, course.id, jar));
             } catch (e) {
                 console.warn(`  [${mat.name}] file取得失敗: ${e.message}`);
                 continue;
             }
 
+            // 文章（説明文・テキストページ本文）を保存
+            try {
+                const { text: info, period } = await getContentInfo(mat.contentsId, jar);
+                const bodies = await getTextPageBodies(textPages, jar);
+                const prefix = mat.category === '資料' ? '' : `${mat.category}-`;
+                const pdfNames = files.map((u, i) => inferFilename(mat.name,
+                    decodeURIComponent(u.split('/').pop()).split('.').pop(), i + 1, files.length, prefix));
+                const res = saveTextNote({ course, mat, destDir, info, period, bodies, pdfNames, texts });
+                if (res) newTexts.push({ course: course.name, name: mat.name, res });
+            } catch (e) {
+                console.warn(`  [${mat.name}] 文章取得失敗: ${e.message}`);
+            }
+
             if (!files.length) {
+                // PDF未掲載の場合はdownloaded扱いにしない。
+                // 次回実行時に再チェックし、PDFが追加され次第自動でDLする。
                 noPdf.push({ course: course.name, name: mat.name });
-                downloaded.add(mat.contentsId);
-                saveDownloaded(downloaded);
                 continue;
             }
 
@@ -387,8 +604,14 @@ async function main() {
     }
 
     if (!listMode) {
+        if (newTexts.length > 0) {
+            console.log(`\n── 文章 ${newTexts.length}件 ──`);
+            for (const { course, name, res } of newTexts) {
+                console.log(`  [${course}] ${res === 'updated' ? '(更新) ' : ''}${name}`);
+            }
+        }
         if (newFiles.length === 0 && noPdf.length === 0) {
-            console.log('\n新しいファイルはありませんでした');
+            if (newTexts.length === 0) console.log('\n新しいファイルはありませんでした');
         } else {
             if (newFiles.length > 0) {
                 console.log(`\n── 新規ダウンロード ${newFiles.length}件 ──`);

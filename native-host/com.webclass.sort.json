@@ -1,0 +1,7 @@
+{
+  "name": "com.webclass.sort",
+  "description": "WebClass ダウンロードを講義フォルダへ振り分け",
+  "path": "C:\\Users\\delta\\webclass-native\\host.bat",
+  "type": "stdio",
+  "allowed_origins": ["chrome-extension://plfhepmdnphppmfjopfkjcccnoglabbn/"]
+}

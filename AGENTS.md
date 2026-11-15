@@ -49,6 +49,12 @@ Tampermonkey 用ユーザースクリプト（Chrome拡張機能版と並行し�
    - ▲で最小化、▼クリックで再展開（状態は `localStorage: wc-announcement` に保存）
    - Gist URL: `https://gist.githubusercontent.com/SHUNOI7/b5b36b026e7e4bfa7a77c02819bfb237/raw/gistfile1.txt`
 
+5. **レポート設問の自動保存**（Chrome拡張版のみ。`content.js` の `saveReportQuestion` と `background.js`）
+   - 自分で「開始」を押してレポートの解答画面（`dqstn_answer.php`）が開いたとき、設問の文章（`question_url` = `dqstn_question.php`）・字数制限・「開始」前の説明文・利用可能期間を Markdown にまとめ、添付PDFがあればそれも一緒にダウンロードフォルダに保存する
+   - ファイル名は `{講義フォルダ}_レポート-{課題名}.md`。`sync-webclass --sort` で `classes/{講義}/assignments/` に振り分けられる
+   - 保存済みかどうかは `chrome.storage.local` の `wc-saved-reports`（`contentsId:ページ番号`）で管理し、同じ設問は2回保存しない
+   - **拡張機能やスクリプトから「開始」を押すことはしない。** 押すだけで API の `answer_datetime` が入り、提出済みと誤判定されるため
+
 **使用API**:
 - `GET /webclass/ip_mods.php/plugin/score_summary_table/contents?group_id={courseId}` — 課題一覧取得（`start_date`・`end_date`・`contents_name`・`scores` を使用）
 
@@ -103,3 +109,8 @@ ul.courseTree.courseLevelOne
 ```
 
 コースリンク形式: `/webclass/course.php/{courseId}/login?acs_=...`
+
+### `webclass-downloader/`
+- `sync-materials.mjs` — 講義資料PDFの一括ダウンロード（`sync-webclass` コマンド）。資料を開いたときの「開始」前の説明文（`show_info.php`）と、テキストだけの連絡の本文（`txtbk_show_text.php`）も、各講義フォルダの `連絡/` に Markdown で保存する。保存状況は `texts.json`（gitignore済み）に記録し、内容が変わったときだけ書き直す。`--refresh-text` を付けると、保存済みの資料も含めて全部の文章を取り直す。`--sort` では `{folder}_レポート-*` のファイルを講義フォルダの `assignments/` に振り分ける（ダウンロード途中の `.crdownload` 等は触らない）
+- **自動振り分け**：拡張機能がダウンロード完了（`{講義フォルダ}_...` のファイル）を検知すると、Chrome ネイティブメッセージングで `native-host/`（Windows 側の配置先は `C:\Users\delta\webclass-native\`）の `host.bat` → `host.ps1` を呼ぶ。そこから WSL の systemd ユーザーサービス `webclass-sort.service` を起動して `--sort` を1回だけ実行する。定期実行はしない。ホストが呼ばれた記録は `C:\Users\delta\webclass-native\host.log`、振り分けのログは `journalctl --user -u webclass-sort.service`。取りこぼし対策として、`sync-webclass`（本体）を実行したときにも最初に振り分けを行う。登録先のレジストリは `HKCU\Software\Google\Chrome\NativeMessagingHosts\com.webclass.sort`。`host.ps1` は PowerShell 5 で文字化けするので ASCII のみで書くこと。`com.webclass.sort.json` の `allowed_origins` に拡張機能IDが入っているので、拡張機能のフォルダを変えたらIDを更新すること
+- `investigate.mjs` — お知らせ・テキスト連絡の所在を調べる読み取り専用の調査スクリプト。トップ／お知らせ一覧／メッセージ受信箱／各コースページ／資料本文のHTMLを `investigate-out/` に保存する（gitignore済み・個人情報を含むので公開しない）。テスト・レポート・一問一答などは開かない

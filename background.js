@@ -16,7 +16,43 @@ const COURSE_FOLDER_MAP = {
     'aea2184cf7cd67f5ea205f70e8a9a8ab': 'anatomy-1',
 };
 
+// 拡張機能が自分で開始したダウンロード（レポート設問の保存）のファイル名 { url: filename }
+const pendingNames = new Map();
+
+const safeName = s => s.replace(/[/\\:*?"<>|]/g, '-').replace(/\s+/g, ' ').trim();
+
+// ── レポート設問の保存（content.js の saveReportQuestion から） ──────────
+chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+    if (msg?.type !== 'WC_SAVE_REPORT') return;
+    (async () => {
+        const folder = COURSE_FOLDER_MAP[msg.courseId] || 'unknown';
+        const base = `${folder}_${safeName(msg.baseName)}`;
+
+        const mdUrl = 'data:text/markdown;charset=utf-8,' + encodeURIComponent(msg.md);
+        pendingNames.set(mdUrl, `${base}.md`);
+        await chrome.downloads.download({ url: mdUrl, filename: `${base}.md`, conflictAction: 'uniquify' });
+
+        const list = msg.attachments || [];
+        for (const [i, url] of list.entries()) {
+            const ext = (decodeURIComponent(url.split('?')[0]).match(/\.([a-z0-9]+)$/i)?.[1] || 'pdf').toLowerCase();
+            const name = `${base}${list.length > 1 ? `-${i + 1}` : ''}.${ext}`;
+            pendingNames.set(url, name);
+            await chrome.downloads.download({ url, filename: name, conflictAction: 'uniquify' });
+        }
+        sendResponse({ ok: true });
+    })().catch(e => sendResponse({ ok: false, error: String(e) }));
+    return true;
+});
+
 chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
+    const pending = pendingNames.get(item.url) ?? pendingNames.get(item.finalUrl);
+    if (pending) {
+        pendingNames.delete(item.url);
+        pendingNames.delete(item.finalUrl);
+        suggest({ filename: pending, conflictAction: 'uniquify' });
+        return;
+    }
+
     if (!item.url.includes('gymnast15.med.kagawa-u.ac.jp')) {
         suggest();
         return;
@@ -41,4 +77,27 @@ chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
     });
 
     return true;
+});
+
+// ── ダウンロード完了 → 講義フォルダへ自動振り分け ─────────────────────
+// 講義名付き（{folder}_...）のファイルのダウンロードが終わったら、ネイティブホスト
+// （C:\Users\delta\webclass-native\host.bat → WSL の sync-webclass --sort）を1回呼ぶ。
+// 何もダウンロードしていない間は何も動かない。連続ダウンロード（md + pdf など）は
+// 3秒まとめてから1回だけ呼ぶ。
+const COURSE_FOLDERS = new Set(Object.values(COURSE_FOLDER_MAP));
+let sortTimer = null;
+
+chrome.downloads.onChanged.addListener(delta => {
+    if (delta.state?.current !== 'complete') return;
+    chrome.downloads.search({ id: delta.id }, ([item]) => {
+        const name = item?.filename?.split(/[\\/]/).pop() || '';
+        const folder = name.match(/^([a-z][a-z0-9-]+)_/)?.[1];
+        if (!folder || !COURSE_FOLDERS.has(folder)) return;
+        clearTimeout(sortTimer);
+        sortTimer = setTimeout(() => {
+            chrome.runtime.sendNativeMessage('com.webclass.sort', { cmd: 'sort' }, () => {
+                if (chrome.runtime.lastError) console.warn('[WC] 振り分けホストの呼び出しに失敗:', chrome.runtime.lastError.message);
+            });
+        }, 3000);
+    });
 });
