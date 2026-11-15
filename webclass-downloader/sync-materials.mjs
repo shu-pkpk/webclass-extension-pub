@@ -515,7 +515,7 @@ async function main() {
         if (!listMode) {
             const textTodo = materials.filter(m => downloaded.has(m.contentsId) && (!texts[m.contentsId] || refreshText)).length;
             const dlTodo = materials.filter(m => !downloaded.has(m.contentsId)).length;
-            console.log(`[${course.name}] 確認中（新しい資料 ${dlTodo}件・文章の確認 ${textTodo}件）`);
+            console.log(`[${course.name}] 確認中（未取得の資料 ${dlTodo}件・文章の確認 ${textTodo}件）`);
         }
 
         if (listMode) {
