@@ -3,3 +3,8 @@ webclass-downloader/downloaded.json
 webclass-downloader/investigate-out/
 webclass-downloader/texts.json
 native-host/host.log
+
+# Saved WebClass pages / network captures: contain own user IDs and grades. Keep local only.
+sources/*.html
+sources/network-log*.txt
+*.har
